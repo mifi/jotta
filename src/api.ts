@@ -255,11 +255,11 @@ export default function makeApi({
     return parseFileResponse(xmlText);
   }
 
-  async function listFilesRecursive(path: string, onFiles: (a: { path: string, files: File[] }) => void) {
+  async function listFilesRecursive(path: string, onFiles: (a: { path: string, files: File[] }) => Promise<void>) {
     const root = await listFiles(path);
 
     if ('files' in root && root.files) {
-      onFiles({ files: root.files, path: path ?? rootPath });
+      await onFiles({ files: root.files, path: path ?? rootPath });
     }
     if ('folders' in root && root.folders) {
       // Recursively list subfolders
