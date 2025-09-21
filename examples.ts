@@ -94,4 +94,3 @@ await pipeline(
 // Share a file (makes it publicly accessible). It also returns the public download URL
 // All API calls for this file will also include the publicDownloadUrl property after sharing it.
 // console.log((await api.shareFile('photos/video.mp4', true)).publicDownloadUrl);
-

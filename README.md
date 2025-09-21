@@ -13,6 +13,25 @@ Unofficial Jottacloud JavaScript API. The code works in the browser too, but due
 - Get customer info
 - Automatic retries (based on `ky`)
 
+## Usage
+
+```js
+import makeApi from './src/api.js';
+
+// Create the API client
+const api = makeApi({
+  initialState,
+  onStateUpdated: (newState) => {
+    console.log('State updated', newState);
+  },
+  onAuthFailed: () => {
+    console.warn('Please login again');
+  },
+});
+```
+
+For usage and examples, see [examples.ts](./examples.ts).
+
 ## TODO
 
 - Implement more API calls. Currently read-only operations supported.
