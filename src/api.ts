@@ -17,6 +17,43 @@ export interface State {
 
 export type GetFileParams = { mode: 'bin' } | { mode: 'thumb', ts: 'WS' | 'WM' | 'WL' | 'WXL' } | { mode: 'enableShare' } | { mode: 'disableShare' };
 
+const parseJottaDate = (str: string) => new Date(Date.parse(str.replace(/^(\d{4}-\d{2}-\d{2})-?/, '$1')));
+
+const fileFolderBaseSchema = z.object({
+  name: z.string(),
+});
+
+const fileSchema = fileFolderBaseSchema.extend({
+  created: z.string().transform((str) => parseJottaDate(str)),
+  modified: z.string().transform((str) => parseJottaDate(str)),
+  updated: z.string().transform((str) => parseJottaDate(str)),
+  uuid: z.uuid(),
+  number: z.number(),
+  state: z.string(), // probably "COMPLETED"
+  mime: z.string(),
+  size: z.number(),
+  md5: z.string().length(32), // MD5 hashes are 32 hex chars
+  path: z.string(),
+  abspath: z.string(),
+
+  // only present if the file has been publicly shared
+  publicSecret: z.string().optional(),
+  publicDownloadUrl: z.string().optional(),
+  publicShareUrl: z.string().optional(),
+});
+
+export type File = z.infer<typeof fileSchema>;
+
+const folderSchema = fileFolderBaseSchema.extend({
+  deleted: z.boolean().optional(),
+  path: z.string().optional(),
+  files: fileSchema.array().optional(),
+});
+
+export type Folder = z.infer<typeof folderSchema>;
+
+const rootPath = '';
+
 export default function makeApi({
   clientId = 'jottacli',
   tokenEndpoint = 'https://id.jottacloud.com/auth/realms/jottacloud/protocol/openid-connect/token',
@@ -49,35 +86,6 @@ export default function makeApi({
     invariant(state.username != null, 'Please login first');
     return state.username;
   }
-
-  const parseJottaDate = (str: string) => new Date(Date.parse(str.replace(/^(\d{4}-\d{2}-\d{2})-?/, '$1')));
-
-  const fileFolderBaseSchema = z.object({
-    name: z.string(),
-  });
-
-  const fileSchema = fileFolderBaseSchema.extend({
-    created: z.string().transform((str) => parseJottaDate(str)),
-    modified: z.string().transform((str) => parseJottaDate(str)),
-    updated: z.string().transform((str) => parseJottaDate(str)),
-    uuid: z.uuid(),
-    number: z.number(),
-    state: z.string(), // probably "COMPLETED"
-    mime: z.string(),
-    size: z.number(),
-    md5: z.string().length(32), // MD5 hashes are 32 hex chars
-
-    // only present if the file has been publicly shared
-    publicSecret: z.string().optional(),
-    publicDownloadUrl: z.string().optional(),
-    publicShareUrl: z.string().optional(),
-  });
-
-  const folderSchema = fileFolderBaseSchema.extend({
-    deleted: z.boolean().optional(),
-    path: z.string().optional(),
-    files: fileSchema.array().optional(),
-  });
 
   function setState(newState: Partial<State>) {
     state = { ...state, ...newState };
@@ -187,7 +195,7 @@ export default function makeApi({
     });
   }
 
-  function getFilePath(path = '') {
+  function getFilePath(path = rootPath) {
     invariant(!path.startsWith('/'), 'Path must not start with /');
     return `${encodeURIComponent(getUsername())}/${encodeURIComponent(defaultDevice)}/${encodeURIComponent(defaultMountpoint)}/${encodeURIComponent(path)}`;
   }
@@ -205,9 +213,13 @@ export default function makeApi({
 
     // console.dir(data, { depth: null })
 
-    const mapFile = (f: { currentRevision?: object, publicURI?: string, publicSharePath?: string } & Record<string, unknown>) => ({
+    const folderRoot = data.mountPoint ?? data.folder;
+
+    const mapFile = (f: { currentRevision?: object, publicURI?: string, publicSharePath?: string } & Record<string, unknown>, folder: { path?: { '#text': string }, abspath?: { '#text': string } }) => ({
       uuid: f['@_uuid'],
       name: f['@_name'],
+      path: folder.path?.['#text'],
+      abspath: folder.abspath?.['#text'],
       ...f.currentRevision,
       ...('publicURI' in f && {
         publicSecret: f.publicURI,
@@ -216,25 +228,23 @@ export default function makeApi({
       ...('publicSharePath' in f && { publicShareUrl: `${wwwUrl}${f.publicSharePath}` }),
     });
 
-    const root = data.mountPoint ?? data.folder;
-
-    if (root == null) {
-      // it's probably a file
-      invariant(data.file != null, 'Expected data.file to be present');
-      return fileSchema.parse(mapFile(data.file));
+    if (folderRoot == null) {
+      // assume it's a file:
+      const fileRoot = data.file;
+      invariant(fileRoot != null, 'Expected data.file to be present');
+      return fileSchema.parse(mapFile(data.file, fileRoot));
     }
 
     // it's a folder:
 
-    const foldersRaw = root.folders?.folder ? (Array.isArray(root.folders.folder) ? root.folders.folder : [root.folders.folder]) : [];
-    const filesRaw = root.files?.file ? (Array.isArray(root.files.file) ? root.files.file : [root.files.file]) : [];
+    const foldersRaw = folderRoot.folders?.folder ? (Array.isArray(folderRoot.folders.folder) ? folderRoot.folders.folder : [folderRoot.folders.folder]) : [];
+    const filesRaw = folderRoot.files?.file ? (Array.isArray(folderRoot.files.file) ? folderRoot.files.file : [folderRoot.files.file]) : [];
 
-    // Map to simpler structures
     const folders = folderSchema.array().parse(foldersRaw.map((f: Record<string, unknown>) => ({
       name: f['@_name'],
     })));
 
-    const files = fileSchema.array().parse(filesRaw.map((f: Record<string, unknown>) => mapFile(f)));
+    const files = fileSchema.array().parse(filesRaw.map((f: Record<string, unknown>) => mapFile(f, folderRoot)));
 
     return { folders, files };
   }
@@ -245,8 +255,27 @@ export default function makeApi({
     return parseFileResponse(xmlText);
   }
 
-  const getFilePathWithParams = (path: string, searchParams: GetFileParams) => (
-    `${getFilePath(path)}?${new URLSearchParams(searchParams).toString()}`
+  async function listFilesRecursive(path: string, onFiles: (a: { path: string, files: File[] }) => void) {
+    const root = await listFiles(path);
+
+    if ('files' in root && root.files) {
+      onFiles({ files: root.files, path: path ?? rootPath });
+    }
+    if ('folders' in root && root.folders) {
+      // Recursively list subfolders
+      for (const folder of root.folders) {
+        const subfolderPath = path ? `${path}/${folder.name}` : folder.name;
+        await listFilesRecursive(subfolderPath, onFiles);
+      }
+    }
+  }
+
+  const getFilePathWithParams = (path: string, params: GetFileParams) => (
+    `${getFilePath(path)}?${new URLSearchParams(params).toString()}`
+  );
+
+  const getFileUrlWithParams = (path: string, params: GetFileParams) => (
+    `${jfsBaseUrl}${getFilePathWithParams(path, params)}`
   );
 
   async function getFile(path: string, { range, ...options }: { range?: { from: number, to: number } } & GetFileParams) {
@@ -271,12 +300,18 @@ export default function makeApi({
   }
 
   return {
+    // main API functions
     authenticate,
     refreshToken,
     getCustomerInfo,
     listFiles,
+    listFilesRecursive,
     getFile,
     shareFile,
+
+    // aux functions
     getState: () => state,
+    getAuthHeader,
+    getDownloadFileUrl: getFileUrlWithParams,
   };
 }

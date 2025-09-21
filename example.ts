@@ -53,7 +53,7 @@ async function login() {
 }
 
 
-// First login if we don't have a token yet
+// Login first, if we don't have a token yet
 if (initialState.token == null) {
   console.log('Logging in');
   await login();
@@ -68,6 +68,9 @@ if (initialState.token == null) {
 
 // List "photos" folder
 // console.log(await api.listFiles('photos'));
+
+// List all files recursively
+// await api.listFilesRecursive('photos', ({ path, files }) => console.log(path, files.length, 'files'));
 
 // Calling listFiles on a file returns the file info
 // console.log(await api.listFiles('photos/image.jpeg'));

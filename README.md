@@ -11,10 +11,22 @@ Unofficial Jottacloud JavaScript API. The code works in the browser too, but due
 - Download files (streaming)
 - Thumbnails
 - Get customer info
+- Automatic retries (based on `ky`)
 
 ## TODO
 
 - Implement more API calls. Currently read-only operations supported.
+- Implement Google Protobuf API (used by Jottacloud app)
+
+## Contributing
+
+### Release
+
+```bash
+npm version minor
+npm publish
+git push --follow-tags
+```
 
 ## Sources & inspiration
 - https://www.google.com/search?q=%22jfs.jottacloud.com%22
