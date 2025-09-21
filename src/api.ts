@@ -73,7 +73,7 @@ export default function makeApi({
   defaultDevice?: string;
   defaultMountpoint?: string;
   initialState: State,
-  onStateUpdated: (state: State) => void;
+  onStateUpdated: (state: State) => Promise<void> | void;
   onAuthFailed: () => void;
 }) {
   let refreshingTokenPromise: Promise<AuthToken> | undefined;
@@ -86,9 +86,9 @@ export default function makeApi({
     return state.username;
   }
 
-  function setState(newState: Partial<State>) {
-    state = { ...state, ...newState };
-    onStateUpdated(state);
+  async function setState(newState?: Partial<State> | undefined) {
+    state = newState == null ? {} : { ...state, ...newState };
+    await onStateUpdated(state);
   }
 
   async function authenticate(personalLoginTokenBase64: string) {
@@ -114,7 +114,7 @@ export default function makeApi({
     });
 
     const response = await ky.post(tokenEndpoint, { body: params }).json<AuthToken>();
-    setState({ token: response, username: loginToken.username });
+    await setState({ token: response, username: loginToken.username });
     return response;
   }
 
@@ -134,14 +134,13 @@ export default function makeApi({
       refreshingTokenPromise = (async () => {
         try {
           const newToken = await doRefreshToken(token);
-          setState({ ...state, token: newToken });
+          await setState({ ...state, token: newToken });
           return newToken;
         } catch (err) {
           if (err instanceof HTTPError && err.response.status >= 400 && err.response.status < 500) {
             // probably the refresh token is invalid/expired
-            setState({});
+            await setState();
             onAuthFailed();
-            throw new Error('Could not refresh token, please login again');
           }
           throw err;
         } finally {

@@ -16,7 +16,7 @@ async function readState() {
   try {
     return JSON.parse(await readFile(stateFileName, 'utf8'));
   } catch (err) {
-    if (err instanceof Error && 'code' in err && err.code !== 'ENOENT') {
+    if (!(err instanceof Error && 'code' in err && err.code === 'ENOENT')) {
       console.error('Could not read state from', stateFileName, err);
     }
     return {};
@@ -31,14 +31,12 @@ const initialState = await readState();
 // Create the API client
 const api = makeApi({
   initialState,
-  onStateUpdated: (newState) => {
+  onStateUpdated: async (newState) => {
     console.log('State updated', newState);
-    writeState(newState).catch(console.error);
+    await writeState(newState);
   },
   onAuthFailed: () => {
     console.warn('Please login again');
-    // eslint-disable-next-line no-use-before-define
-    login().catch(console.error);
   },
 });
 
@@ -64,7 +62,7 @@ if (initialState.token == null) {
 // console.log(await api.getCustomerInfo());
 
 // List root
-// console.log(await api.listFiles());
+console.log(await api.listFiles());
 
 // List "photos" folder
 // console.log(await api.listFiles('photos'));
