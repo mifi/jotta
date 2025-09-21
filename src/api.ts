@@ -1,0 +1,282 @@
+import ky, { HTTPError, KyRequest, KyResponse, NormalizedOptions } from 'ky';
+import { XMLParser } from 'fast-xml-parser';
+import { z } from 'zod';
+import invariant from 'tiny-invariant';
+
+
+export type AuthToken = {
+  access_token: string;
+  refresh_token: string;
+  expires_in: number;
+} & Record<string, unknown>;
+
+export interface State {
+  token?: AuthToken;
+  username?: string;
+}
+
+export type GetFileParams = { mode: 'bin' } | { mode: 'thumb', ts: 'WS' | 'WM' | 'WL' | 'WXL' } | { mode: 'enableShare' } | { mode: 'disableShare' };
+
+export default function makeApi({
+  clientId = 'jottacli',
+  tokenEndpoint = 'https://id.jottacloud.com/auth/realms/jottacloud/protocol/openid-connect/token',
+  wwwUrl = 'https://www.jottacloud.com/',
+  apiBaseUrl = 'https://api.jottacloud.com/',
+  jfsBaseUrl = 'https://jfs.jottacloud.com/jfs/',
+  defaultDevice = 'Jotta',
+  defaultMountpoint = 'Archive',
+  initialState,
+  onStateUpdated,
+  onAuthFailed,
+}: {
+  clientId?: string;
+  tokenEndpoint?: string;
+  wwwUrl?: string;
+  apiBaseUrl?: string;
+  jfsBaseUrl?: string;
+  defaultDevice?: string;
+  defaultMountpoint?: string;
+  initialState: State,
+  onStateUpdated: (state: State) => void;
+  onAuthFailed: () => void;
+}) {
+  let refreshingTokenPromise: Promise<AuthToken> | undefined;
+  // const wellKnownUrl = 'https://id.jottacloud.com/auth/realms/jottacloud/.well-known/openid-configuration';
+
+  let state: State = initialState;
+
+  function getUsername() {
+    invariant(state.username != null, 'Please login first');
+    return state.username;
+  }
+
+  const parseJottaDate = (str: string) => new Date(Date.parse(str.replace(/^(\d{4}-\d{2}-\d{2})-?/, '$1')));
+
+  const fileFolderBaseSchema = z.object({
+    name: z.string(),
+  });
+
+  const fileSchema = fileFolderBaseSchema.extend({
+    created: z.string().transform((str) => parseJottaDate(str)),
+    modified: z.string().transform((str) => parseJottaDate(str)),
+    updated: z.string().transform((str) => parseJottaDate(str)),
+    uuid: z.uuid(),
+    number: z.number(),
+    state: z.string(), // probably "COMPLETED"
+    mime: z.string(),
+    size: z.number(),
+    md5: z.string().length(32), // MD5 hashes are 32 hex chars
+
+    // only present if the file has been publicly shared
+    publicSecret: z.string().optional(),
+    publicDownloadUrl: z.string().optional(),
+    publicShareUrl: z.string().optional(),
+  });
+
+  const folderSchema = fileFolderBaseSchema.extend({
+    deleted: z.boolean().optional(),
+    path: z.string().optional(),
+    files: fileSchema.array().optional(),
+  });
+
+  function setState(newState: Partial<State>) {
+    state = { ...state, ...newState };
+    onStateUpdated(state);
+  }
+
+  async function authenticate(personalLoginTokenBase64: string) {
+    // Note: the personal login token expires after it has been used here
+
+    const loginTokenJson = atob(personalLoginTokenBase64);
+    const loginToken = JSON.parse(loginTokenJson);
+
+    // console.log('Parsed login token:', loginToken);
+
+    // Fetch well-known endpoint
+    // const wellKnown = await ky.get(loginToken.well_known_link).json<{ token_endpoint: string }>();
+    // const tokenEndpoint = wellKnown.token_endpoint;
+    // console.log('Token endpoint:', tokenEndpoint);
+
+    // Request OAuth2 token
+    const params = new URLSearchParams({
+      client_id: clientId,
+      grant_type: 'password',
+      username: loginToken.username,
+      password: loginToken.auth_token,
+      scope: 'openid offline_access',
+    });
+
+    const response = await ky.post(tokenEndpoint, { body: params }).json<AuthToken>();
+    setState({ token: response, username: loginToken.username });
+    return response;
+  }
+
+  async function doRefreshToken(token: AuthToken) {
+    const params = new URLSearchParams({
+      grant_type: 'refresh_token',
+      client_id: clientId,
+      refresh_token: token.refresh_token,
+    });
+
+    return ky.post(tokenEndpoint, { body: params }).json<AuthToken>();
+  }
+
+  async function refreshToken(token: AuthToken) {
+    // make sure only one refreshToken request is active at a time, and have other requests wait for it
+    if (refreshingTokenPromise == null) {
+      refreshingTokenPromise = (async () => {
+        try {
+          const newToken = await doRefreshToken(token);
+          setState({ ...state, token: newToken });
+          return newToken;
+        } catch (err) {
+          if (err instanceof HTTPError && err.response.status >= 400 && err.response.status < 500) {
+            // probably the refresh token is invalid/expired
+            setState({});
+            onAuthFailed();
+            throw new Error('Could not refresh token, please login again');
+          }
+          throw err;
+        } finally {
+          refreshingTokenPromise = undefined;
+        }
+      })();
+    }
+
+    return refreshingTokenPromise;
+  }
+
+  const getAuthHeader = (accessToken: string) => ({ authorization: `Bearer ${accessToken}` });
+
+  async function refreshTokenHook(request: KyRequest, _options: NormalizedOptions, response: KyResponse) {
+    const { token } = state;
+    if (response.status === 401 && token != null) {
+      const newToken = await refreshToken(token);
+
+      // Retry the original request with updated token
+      request.headers.set('Authorization', getAuthHeader(newToken.access_token).authorization);
+      return ky(request);
+    }
+
+    return response;
+  }
+
+  function getApiClient() {
+    return ky.extend({
+      prefixUrl: apiBaseUrl,
+    }).extend({
+      headers: {
+        ...(state.token && getAuthHeader(state.token.access_token)),
+      },
+      hooks: {
+        afterResponse: [refreshTokenHook],
+      },
+    });
+  }
+
+  function getJfsClient() {
+    return ky.extend({
+      prefixUrl: jfsBaseUrl,
+      headers: {
+        ...(state.token && getAuthHeader(state.token.access_token)),
+        Accept: 'application/xml',
+      },
+      hooks: {
+        afterResponse: [refreshTokenHook],
+      },
+    });
+  }
+
+  function getFilePath(path = '') {
+    invariant(!path.startsWith('/'), 'Path must not start with /');
+    return `${encodeURIComponent(getUsername())}/${encodeURIComponent(defaultDevice)}/${encodeURIComponent(defaultMountpoint)}/${encodeURIComponent(path)}`;
+  }
+
+  async function getCustomerInfo() {
+    return getApiClient()('account/v1/customer').json();
+  }
+
+  function parseFileResponse(xmlText: string) {
+    // console.log(xmlText)
+
+    // Parse XML with fast-xml-parser
+    const parser = new XMLParser({ ignoreAttributes: false });
+    const data = parser.parse(xmlText);
+
+    // console.dir(data, { depth: null })
+
+    const mapFile = (f: { currentRevision?: object, publicURI?: string, publicSharePath?: string } & Record<string, unknown>) => ({
+      uuid: f['@_uuid'],
+      name: f['@_name'],
+      ...f.currentRevision,
+      ...('publicURI' in f && {
+        publicSecret: f.publicURI,
+        publicDownloadUrl: `${wwwUrl}opin/io/downloadPublic/${getUsername()}/${f.publicURI}`,
+      }),
+      ...('publicSharePath' in f && { publicShareUrl: `${wwwUrl}${f.publicSharePath}` }),
+    });
+
+    const root = data.mountPoint ?? data.folder;
+
+    if (root == null) {
+      // it's probably a file
+      invariant(data.file != null, 'Expected data.file to be present');
+      return fileSchema.parse(mapFile(data.file));
+    }
+
+    // it's a folder:
+
+    const foldersRaw = root.folders?.folder ? (Array.isArray(root.folders.folder) ? root.folders.folder : [root.folders.folder]) : [];
+    const filesRaw = root.files?.file ? (Array.isArray(root.files.file) ? root.files.file : [root.files.file]) : [];
+
+    // Map to simpler structures
+    const folders = folderSchema.array().parse(foldersRaw.map((f: Record<string, unknown>) => ({
+      name: f['@_name'],
+    })));
+
+    const files = fileSchema.array().parse(filesRaw.map((f: Record<string, unknown>) => mapFile(f)));
+
+    return { folders, files };
+  }
+
+  async function listFiles(path?: string) {
+    const xmlText = await getJfsClient()(getFilePath(path)).text();
+
+    return parseFileResponse(xmlText);
+  }
+
+  const getFilePathWithParams = (path: string, searchParams: GetFileParams) => (
+    `${getFilePath(path)}?${new URLSearchParams(searchParams).toString()}`
+  );
+
+  async function getFile(path: string, { range, ...options }: { range?: { from: number, to: number } } & GetFileParams) {
+    const response = await getJfsClient()(
+      getFilePathWithParams(path, options),
+      {
+        headers: {
+          ...(range && { Range: `bytes=${range.from}-${range.to}` }),
+        },
+      },
+    );
+    invariant(response.body != null, 'Response body is null');
+    return response;
+  }
+
+  // https://github.com/rclone/rclone/blob/fd1665ae939bf45be102323967c8bcfc60a71635/backend/jottacloud/jottacloud.go#L1613
+  async function shareFile(path: string, share: boolean) {
+    const response = await getJfsClient()(getFilePathWithParams(path, { mode: share ? 'enableShare' : 'disableShare' })).text();
+    const file = parseFileResponse(response);
+    invariant('publicDownloadUrl' in file);
+    return file;
+  }
+
+  return {
+    authenticate,
+    refreshToken,
+    getCustomerInfo,
+    listFiles,
+    getFile,
+    shareFile,
+    getState: () => state,
+  };
+}

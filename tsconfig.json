@@ -1,0 +1,10 @@
+{
+  "extends": ["@tsconfig/strictest", "@tsconfig/node22/tsconfig.json"],
+  "compilerOptions": {
+    "outDir": "dist",
+    "declaration": true,
+  },
+  "include": [
+    "src/**/*",
+  ],
+}
