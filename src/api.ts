@@ -34,7 +34,6 @@ const fileSchema = fileFolderBaseSchema.extend({
   size: z.number(),
   md5: z.string().length(32), // MD5 hashes are 32 hex chars
   path: z.string(),
-  abspath: z.string(),
 
   // only present if the file has been publicly shared
   publicSecret: z.string().optional(),
@@ -215,24 +214,29 @@ export default function makeApi({
 
     const folderRoot = data.mountPoint ?? data.folder;
 
-    const mapFile = (f: { currentRevision?: object, publicURI?: string, publicSharePath?: string } & Record<string, unknown>, folder: { path?: { '#text': string }, abspath?: { '#text': string } }) => ({
-      uuid: f['@_uuid'],
-      name: f['@_name'],
-      path: folder.path?.['#text'],
-      abspath: folder.abspath?.['#text'],
-      ...f.currentRevision,
-      ...('publicURI' in f && {
-        publicSecret: f.publicURI,
-        publicDownloadUrl: `${wwwUrl}opin/io/downloadPublic/${getUsername()}/${f.publicURI}`,
-      }),
-      ...('publicSharePath' in f && { publicShareUrl: `${wwwUrl}${f.publicSharePath}` }),
-    });
+    const mapFile = (f: { currentRevision?: object, publicURI?: string, publicSharePath?: string } & Record<string, unknown>, folder: { '@_name': string, path: { '#text': string }, abspath: { '#text': string } }, includeLastSeg: boolean) => {
+      invariant(folder['@_name'] != null);
+      invariant(folder.path['#text'] != null);
+      const absPath = includeLastSeg ? `${folder.path['#text']}/${folder['@_name']}` : folder.path['#text'];
+      const path = absPath.replace(/^(?:\/[^/]+){3}\//, ''); // remove /username/device/mountpoint/
+      return {
+        uuid: f['@_uuid'],
+        name: f['@_name'],
+        path,
+        ...f.currentRevision,
+        ...('publicURI' in f && {
+          publicSecret: f.publicURI,
+          publicDownloadUrl: `${wwwUrl}opin/io/downloadPublic/${getUsername()}/${f.publicURI}`,
+        }),
+        ...('publicSharePath' in f && { publicShareUrl: `${wwwUrl}${f.publicSharePath}` }),
+      };
+    };
 
     if (folderRoot == null) {
       // assume it's a file:
       const fileRoot = data.file;
       invariant(fileRoot != null, 'Expected data.file to be present');
-      return fileSchema.parse(mapFile(data.file, fileRoot));
+      return fileSchema.parse(mapFile(data.file, fileRoot, false));
     }
 
     // it's a folder:
@@ -244,7 +248,7 @@ export default function makeApi({
       name: f['@_name'],
     })));
 
-    const files = fileSchema.array().parse(filesRaw.map((f: Record<string, unknown>) => mapFile(f, folderRoot)));
+    const files = fileSchema.array().parse(filesRaw.map((f: Record<string, unknown>) => mapFile(f, folderRoot, true)));
 
     return { folders, files };
   }
@@ -255,7 +259,7 @@ export default function makeApi({
     return parseFileResponse(xmlText);
   }
 
-  async function listFilesRecursive(path: string, onFiles: (a: { path: string, files: File[] }) => Promise<void>) {
+  async function listFilesRecursive(path: string, onFiles: (a: { path: string, files: File[] }) => Promise<void> | void) {
     const root = await listFiles(path);
 
     if ('files' in root && root.files) {
