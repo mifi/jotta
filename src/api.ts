@@ -193,9 +193,17 @@ export default function makeApi({
     });
   }
 
+  function getJottaRoot(mountpoint?: true, device?: true, username?: true) {
+    const segs: string[] = [];
+    if (username) segs.push(encodeURIComponent(getUsername()));
+    if (device) segs.push(encodeURIComponent(defaultDevice));
+    if (mountpoint) segs.push(encodeURIComponent(defaultMountpoint));
+    return segs.join('/');
+  }
+
   function getFilePath(path = rootPath) {
     invariant(!path.startsWith('/'), 'Path must not start with /');
-    return `${encodeURIComponent(getUsername())}/${encodeURIComponent(defaultDevice)}/${encodeURIComponent(defaultMountpoint)}/${encodeURIComponent(path)}`;
+    return `${getJottaRoot(true, true, true)}/${encodeURIComponent(path)}`;
   }
 
   async function getCustomerInfo() {
@@ -311,6 +319,7 @@ export default function makeApi({
     listFilesRecursive,
     getFile,
     shareFile,
+    getJottaRoot,
 
     // aux functions
     getState: () => state,
