@@ -3,6 +3,8 @@
   "version": "1.0.4",
   "description": "Unofficial Jottacloud JavaScript API",
   "type": "module",
+  "repository": "https://github.com/mifi/jotta",
+  "author": "Mikael Finstad <finstaden@gmail.com>",
   "packageManager": "yarn@4.9.4",
   "dependencies": {
     "fast-xml-parser": "^5.2.5",
