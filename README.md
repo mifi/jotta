@@ -1,4 +1,4 @@
-# jotta-api
+# jotta
 
 Unofficial Jottacloud JavaScript API. The code works in the browser too, but due to CORS restrictions in the Jotta JFS API, it won't work from a browser and calls would need to be proxied via a (Node.js) backend.
 
@@ -16,7 +16,7 @@ Unofficial Jottacloud JavaScript API. The code works in the browser too, but due
 ## Usage
 
 ```js
-import makeApi from './src/api.js';
+import makeApi from 'jotta';
 
 // Create the API client
 const api = makeApi({
